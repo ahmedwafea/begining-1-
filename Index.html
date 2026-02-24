@@ -1,0 +1,322 @@
+<!DOCTYPE html>
+<html>
+  <head>
+    <base target="_top" />
+    <meta charset="utf-8" />
+    <style>
+      body { font-family: Arial, sans-serif; margin: 0; background: #f6f8fb; color: #1e293b; }
+      .topbar { background: #0f172a; color: #fff; padding: 12px 16px; display: flex; justify-content: space-between; align-items: center; }
+      .container { padding: 16px; }
+      .card { background: #fff; border-radius: 12px; padding: 12px; box-shadow: 0 4px 16px rgba(2, 6, 23, 0.08); margin-bottom: 12px; }
+      .split { display: grid; grid-template-columns: 360px 1fr; gap: 16px; }
+      .grid { display: grid; grid-template-columns: repeat(6, minmax(220px, 1fr)); gap: 12px; }
+      .issue { border: 1px solid #e2e8f0; border-radius: 8px; padding: 8px; margin-bottom: 8px; cursor: pointer; }
+      .issue:hover { border-color: #2563eb; }
+      .muted { color: #64748b; font-size: 12px; }
+      .hidden { display: none; }
+      input, select, textarea, button { width: 100%; box-sizing: border-box; margin-bottom: 8px; padding: 8px; border-radius: 8px; border: 1px solid #cbd5e1; }
+      button { background: #2563eb; color: #fff; border: none; cursor: pointer; }
+      .secondary { background: #0ea5e9; }
+      .chip { display: inline-block; background: #e2e8f0; border-radius: 20px; padding: 2px 8px; margin-right: 6px; font-size: 12px; }
+      .list { max-height: 180px; overflow: auto; border: 1px solid #e2e8f0; border-radius: 8px; padding: 8px; }
+      .list > div { margin-bottom: 6px; }
+      .steps li.done { text-decoration: line-through; color: #16a34a; }
+      @media (max-width: 1200px) { .split, .grid { grid-template-columns: 1fr; } }
+    </style>
+  </head>
+  <body>
+    <div class="topbar">
+      <strong>Employee Service Tracker</strong>
+      <span id="currentUser" class="muted">Not logged in</span>
+    </div>
+
+    <div class="container">
+      <div id="loginCard" class="card">
+        <h3>تسجيل الدخول برمز الموظف</h3>
+        <input id="employeeCode" placeholder="EMP001" />
+        <button onclick="login()">Login</button>
+      </div>
+
+      <div id="app" class="hidden">
+        <div class="card" id="dashboard"></div>
+
+        <div class="split">
+          <div>
+            <div class="card">
+              <h3>إضافة مشكلة</h3>
+              <input id="newTitle" placeholder="العنوان" />
+              <textarea id="newDescription" placeholder="الوصف"></textarea>
+              <select id="newPriority"></select>
+              <input id="newDueDate" type="date" />
+              <select id="newAssigned"></select>
+              <input id="assignmentNote" placeholder="ملاحظة التوزيع (اختياري)" />
+              <button onclick="createIssue()">Create Issue</button>
+            </div>
+
+            <div class="card" id="managerPanel">
+              <h3>لوحة المدير (توزيع حسب الحمل)</h3>
+              <div id="workloadList" class="list"></div>
+            </div>
+
+            <div class="card">
+              <h3>رفع ملف عام</h3>
+              <input id="uploadIssueId" placeholder="ISS-xxxx" />
+              <input id="uploadFile" type="file" />
+              <button onclick="uploadFileToIssue()">Upload</button>
+            </div>
+          </div>
+
+          <div>
+            <div class="card">
+              <h3>لوحة المتابعة الكاملة</h3>
+              <div id="board" class="grid"></div>
+            </div>
+
+            <div class="card">
+              <h3>ملف المشكلة</h3>
+              <div id="details" class="muted">اختر مشكلة لعرض ملفها الكامل.</div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <script>
+      let state = { employeeCode: '', data: null, selectedIssueId: null };
+
+      function login() {
+        const employeeCode = document.getElementById('employeeCode').value.trim();
+        if (!employeeCode) return alert('اكتب رمز الموظف');
+        google.script.run
+          .withSuccessHandler(() => {
+            state.employeeCode = employeeCode;
+            document.getElementById('loginCard').classList.add('hidden');
+            document.getElementById('app').classList.remove('hidden');
+            refreshData();
+          })
+          .withFailureHandler(showError)
+          .loginByEmployeeCode(employeeCode);
+      }
+
+      function refreshData() {
+        google.script.run
+          .withSuccessHandler((data) => {
+            state.data = data;
+            renderHeader();
+            renderFilters();
+            renderDashboard();
+            renderWorkload();
+            renderBoard();
+            renderDetails();
+          })
+          .withFailureHandler(showError)
+          .getAppData(state.employeeCode);
+      }
+
+      function renderHeader() {
+        const u = state.data.currentUser;
+        document.getElementById('currentUser').textContent = `${u.name} (${u.role})`;
+        document.getElementById('managerPanel').style.display = ['Manager', 'Supervisor', 'Admin'].includes(u.role) ? 'block' : 'none';
+      }
+
+      function renderFilters() {
+        document.getElementById('newPriority').innerHTML = state.data.priorities.map((p) => `<option>${p}</option>`).join('');
+        const agents = state.data.users.filter((u) => ['Manager','Supervisor','Admin','Agent'].includes(u.role));
+        document.getElementById('newAssigned').innerHTML = '<option value="">-- بدون توزيع --</option>' + agents.map((u) => `<option value="${u.id}">${u.name}</option>`).join('');
+      }
+
+      function renderDashboard() {
+        const d = state.data.dashboard;
+        document.getElementById('dashboard').innerHTML = `
+          <span class="chip">Total: ${d.total}</span>
+          <span class="chip">Open: ${d.open}</span>
+          <span class="chip">Resolved/Closed: ${d.resolved}</span>
+          <span class="chip">Urgent: ${d.urgent}</span>
+        `;
+      }
+
+      function renderWorkload() {
+        const el = document.getElementById('workloadList');
+        el.innerHTML = state.data.workload.map((w) => `<div><strong>${escapeHtml(w.name)}</strong> - Active: ${w.activeIssues} / High+Urgent: ${w.urgentIssues}</div>`).join('') || '<div class="muted">No data</div>';
+      }
+
+      function createIssue() {
+        const payload = {
+          employeeCode: state.employeeCode,
+          title: document.getElementById('newTitle').value.trim(),
+          description: document.getElementById('newDescription').value.trim(),
+          priority: document.getElementById('newPriority').value,
+          assignedTo: document.getElementById('newAssigned').value,
+          assignmentNote: document.getElementById('assignmentNote').value.trim(),
+          dueDate: document.getElementById('newDueDate').value
+        };
+
+        google.script.run.withSuccessHandler(() => {
+          document.getElementById('newTitle').value = '';
+          document.getElementById('newDescription').value = '';
+          document.getElementById('assignmentNote').value = '';
+          refreshData();
+        }).withFailureHandler(showError).createIssue(payload);
+      }
+
+      function renderBoard() {
+        const statuses = state.data.statuses;
+        const board = document.getElementById('board');
+        board.innerHTML = statuses.map((status) => {
+          const issues = state.data.issues.filter((i) => i.status === status);
+          return `<div class="card"><h4>${status} (${issues.length})</h4>${issues.map((i) => issueCard(i)).join('') || '<div class="muted">No issues</div>'}</div>`;
+        }).join('');
+      }
+
+      function issueCard(issue) {
+        return `<div class="issue" onclick="selectIssue('${issue.id}')">
+          <div><strong>${escapeHtml(issue.title)}</strong></div>
+          <div class="muted">${issue.id} • ${escapeHtml(issue.complainantName || '')}</div>
+          <div>Priority: ${escapeHtml(issue.priority || '')}</div>
+          <div>Assigned: ${escapeHtml(resolveUser(issue.assignedTo))}</div>
+          <div class="muted">Due: ${escapeHtml(issue.dueDate || '-')}</div>
+        </div>`;
+      }
+
+      function selectIssue(issueId) {
+        state.selectedIssueId = issueId;
+        renderDetails();
+      }
+
+      function renderDetails() {
+        const details = document.getElementById('details');
+        if (!state.selectedIssueId) return details.innerHTML = '<span class="muted">اختر مشكلة لعرض ملفها الكامل.</span>';
+
+        const issue = state.data.issues.find((i) => i.id === state.selectedIssueId);
+        if (!issue) return details.textContent = 'Issue not visible for current user.';
+
+        const comments = state.data.comments.filter((c) => c.issueId === issue.id);
+        const steps = state.data.steps.filter((s) => s.issueId === issue.id).sort((a,b) => Number(a.stepOrder)-Number(b.stepOrder));
+        const files = state.data.files.filter((f) => f.issueId === issue.id);
+        const activity = state.data.activity.filter((a) => a.issueId === issue.id).sort((a,b)=>new Date(b.createdAt)-new Date(a.createdAt));
+
+        details.innerHTML = `
+          <h4>${escapeHtml(issue.title)}</h4>
+          <p>${escapeHtml(issue.description)}</p>
+          <div class="muted">Complainant: ${escapeHtml(issue.complainantName || '')} | Department: ${escapeHtml(issue.department || '')}</div>
+
+          <label>Status</label>
+          <select id="statusSelect">${state.data.statuses.map((s) => `<option ${s===issue.status?'selected':''}>${s}</option>`).join('')}</select>
+          <label>Assign To</label>
+          <select id="assignSelect">${managerOptions(issue.assignedTo)}</select>
+          <textarea id="resolutionSummary" placeholder="ملخص الحل عند الإغلاق">${escapeHtml(issue.resolutionSummary || '')}</textarea>
+          <button onclick="saveIssue('${issue.id}')">Save Updates</button>
+
+          <hr/><h4>خطوات الحل</h4>
+          <ul class="steps">${steps.map((s)=>`<li class="${isDone(s.done)?'done':''}">${escapeHtml(s.stepTitle)} <button onclick="toggleStep('${s.id}')">Toggle</button></li>`).join('') || '<li class="muted">لا يوجد خطوات</li>'}</ul>
+          <input id="stepTitle" placeholder="عنوان الخطوة" />
+          <textarea id="stepDetails" placeholder="تفاصيل"></textarea>
+          <button onclick="addStep('${issue.id}')">Add Step</button>
+
+          <hr/><h4>ملفات المشكلة</h4>
+          ${files.map((f)=>`<div><a href="${f.url}" target="_blank">${escapeHtml(f.name)}</a> <span class="muted">(${new Date(f.uploadedAt).toLocaleString()})</span></div>`).join('') || '<div class="muted">لا يوجد ملفات</div>'}
+          <input id="fileUploadLocal" type="file" />
+          <button onclick="uploadFromDetails('${issue.id}')">Upload to this Issue</button>
+
+          <hr/><h4>التعليقات</h4>
+          <div>${comments.map((c)=>`<div class="issue"><div>${escapeHtml(c.comment)}</div><div class="muted">${escapeHtml(resolveUser(c.authorId))} - ${new Date(c.createdAt).toLocaleString()}</div></div>`).join('') || '<span class="muted">No comments</span>'}</div>
+          <textarea id="newComment" placeholder="اكتب تعليق"></textarea>
+          <button class="secondary" onclick="addComment('${issue.id}')">Add Comment</button>
+
+          <hr/><h4>سجل النشاط</h4>
+          <div class="list">${activity.map((a)=>`<div><strong>${escapeHtml(a.action)}</strong> - ${escapeHtml(resolveUser(a.actorId))}<div class="muted">${escapeHtml(a.details || '')} • ${new Date(a.createdAt).toLocaleString()}</div></div>`).join('') || '<div class="muted">No activity</div>'}</div>
+        `;
+      }
+
+      function managerOptions(selected) {
+        const users = state.data.users.filter((u)=>['Manager','Supervisor','Admin','Agent'].includes(u.role));
+        return '<option value="">--</option>' + users.map((u)=>`<option value="${u.id}" ${u.id===selected?'selected':''}>${escapeHtml(u.name)}</option>`).join('');
+      }
+
+      function saveIssue(issueId) {
+        const assignedTo = document.getElementById('assignSelect').value;
+        const status = document.getElementById('statusSelect').value;
+        const resolutionSummary = document.getElementById('resolutionSummary').value.trim();
+
+        const issue = state.data.issues.find((i) => i.id === issueId);
+        if (assignedTo && issue && assignedTo !== issue.assignedTo && ['Manager','Supervisor','Admin'].includes(state.data.currentUser.role)) {
+          google.script.run.withFailureHandler(showError).assignIssue({
+            employeeCode: state.employeeCode,
+            issueId,
+            assignedTo,
+            note: 'Updated from issue file view'
+          });
+        }
+
+        google.script.run.withSuccessHandler(refreshData).withFailureHandler(showError).updateIssueStatus({
+          employeeCode: state.employeeCode,
+          issueId,
+          status,
+          resolutionSummary
+        });
+      }
+
+      function addComment(issueId) {
+        const comment = document.getElementById('newComment').value.trim();
+        if (!comment) return;
+        google.script.run.withSuccessHandler(refreshData).withFailureHandler(showError).addIssueComment({ employeeCode: state.employeeCode, issueId, comment });
+      }
+
+      function addStep(issueId) {
+        const stepTitle = document.getElementById('stepTitle').value.trim();
+        if (!stepTitle) return;
+        const stepDetails = document.getElementById('stepDetails').value.trim();
+        google.script.run.withSuccessHandler(refreshData).withFailureHandler(showError).addSolutionStep({ employeeCode: state.employeeCode, issueId, stepTitle, stepDetails });
+      }
+
+      function toggleStep(stepId) {
+        google.script.run.withSuccessHandler(refreshData).withFailureHandler(showError).toggleSolutionStep({ employeeCode: state.employeeCode, stepId });
+      }
+
+      function uploadFileToIssue() {
+        const issueId = document.getElementById('uploadIssueId').value.trim();
+        const input = document.getElementById('uploadFile');
+        if (!issueId || !input.files.length) return alert('Issue ID and file are required');
+        uploadFile(issueId, input.files[0]);
+      }
+
+      function uploadFromDetails(issueId) {
+        const input = document.getElementById('fileUploadLocal');
+        if (!input.files.length) return alert('اختر ملف');
+        uploadFile(issueId, input.files[0]);
+      }
+
+      function uploadFile(issueId, file) {
+        const reader = new FileReader();
+        reader.onload = () => {
+          const base64Data = String(reader.result).split(',')[1];
+          google.script.run.withSuccessHandler(refreshData).withFailureHandler(showError).uploadIssueFile({
+            employeeCode: state.employeeCode,
+            issueId,
+            fileName: file.name,
+            mimeType: file.type || 'application/octet-stream',
+            base64Data
+          });
+        };
+        reader.readAsDataURL(file);
+      }
+
+      function resolveUser(userId) {
+        const user = state.data.users.find((u) => u.id === userId);
+        return user ? user.name : (userId || '-');
+      }
+
+      function isDone(v) { return v === true || String(v).toLowerCase() === 'true'; }
+
+      function escapeHtml(text) {
+        const map = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#039;' };
+        return String(text || '').replace(/[&<>"']/g, (m) => map[m]);
+      }
+
+      function showError(error) {
+        console.error(error);
+        alert(error.message || error);
+      }
+    </script>
+  </body>
+</html>
